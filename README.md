@@ -45,7 +45,7 @@ Four for four is enough to call this a general rule for this API, not a per-fiel
 | 3     | `src/3_upload_to_huggingface.py` | Run by 6_ after each successful weekly refresh (or by hand): uploads `data/nih_harvester.db`, `data/raw/` and `data/weekly/` (manifests and change files) to the Hugging Face dataset, sending only what changed, and writes the dataset card from the database. Then checks every local file against the Hub's own hash; exit 1 if any differs. `--verify-only` checks without uploading. Logs to `logs/hf_upload_<time>.log`, ending `exit=`. Reads `HF_TOKEN` from `~/.config/nih_harvester/hf.env`. |
 | 4     | `src/4_weekly_refresh_pull.py` | Weekly re-pull of whole fiscal years, from `--start` through next FY: FY2020 on most weeks, every year from FY1985 about every fourth week (6_ decides). Every year took 3 h 50 min to 5 h 16 min in Oct-Nov 2026; FY2020 on is 19% of the records. Each year must come back with exactly NIH's total, bucket by bucket, or the pull fails and nothing is loaded. Writes a temporary snapshot to `data/weekly/<run_id>/` and, only when every year is complete, `data/weekly/<run_id>.manifest.json` (NIH's total for every query, each year's count and sha256). A failed pull resumes with the same `--run-id`. |
 | 5     | `src/5_load_weekly_refresh.py` | Loads that pull (about 22 min). New records are inserted; a changed record's current version is closed out and the new one inserted; a record NIH no longer returns, within the years pulled, is closed out (never deleted). Every difference goes to `nih_change_log`. Stops without committing if more than `--max-removals` (default 100) would be removed. Then writes the week's changes to `data/weekly/delta_<run_id>.jsonl.gz` and deletes the full snapshot. |
-| 6     | `src/6_run_weekly_refresh.py` | The scheduled job: 4 then 5 with one run id, then 7, logged to `logs/weekly_refresh_<date>.log`; after a SUCCESS it runs 3 and 8 (the off-machine copies, ending `=== offsite copies <run_id> OK\|FAILED`), then writes `logs/last_success.json`, which another job can watch. A failed copy exits 2 but keeps the SUCCESS; `--no-offsite` skips the copies. Picks the years: FY2020 on, or every year from FY1985 when no full sweep has run in the last 28 days (or with `--full`); the log's "started" line says which. A full sweep took 5 h 50 min to 6 h 15 min end to end in Oct-Nov 2026. `src/schedule_weekly.py` installs it (macOS launchd, Mondays 15:00; prints a crontab line elsewhere). |
+| 6     | `src/6_run_weekly_refresh.py` | The scheduled job: 4 then 5 with one run id, then 7, logged to `logs/weekly_refresh_<date>.log`; after a SUCCESS it runs 3 and 8 (the off-machine copies, ending `=== offsite copies <run_id> OK\|FAILED`), then writes `logs/last_success.json`, which another job can watch. A failed copy exits 2 but keeps the SUCCESS; `--no-offsite` skips the copies. Picks the years: FY2020 on, or every year from FY1985 when no full sweep has run in the last 28 days (or with `--full`); the log's "started" line says which. A full sweep took 5 h 50 min to 6 h 15 min end to end in Oct-Nov 2026. `src/schedule_weekly.py` installs it (macOS launchd, Mondays 19:00; prints a crontab line elsewhere). |
 | 7     | `src/7_build_child_tables.py` | Rebuilds the five child tables (`ddl/nih_child_tables.sql`) from the current records in one transaction, then runs `ddl/nih_spending_categories_check.sql` and logs any rows it returns as a WARNING. 35 to 50 minutes at ~3M records (37 to 49 min in Nov 2026); about 5 GB of tables. |
 | 8     | `src/8_copy_to_box.py` | Optional, run by 6_ after 3_: copies `data/raw/` and `data/weekly/` to a Box Drive folder (`BOX_BACKUP_DIR` in `~/.config/nih_harvester/backup.env`), each file checked by sha256 before it's renamed from `.partial`. Not the database. Never deletes in Box. See "Off-machine copies". |
 | 9     | `src/9_offload_local.py` | By hand: deletes `data/raw/fy*.jsonl` and all but the newest 4 weekly change files once each is on Hugging Face and in Box with matching hashes. Lists only, unless `--delete`. |
@@ -63,7 +63,7 @@ cd src
 ../.venv/bin/python3 2_load_to_sqlite.py
 ../.venv/bin/python3 7_build_child_tables.py   # child tables; 6_ rebuilds them after every weekly load
 ../.venv/bin/python3 6_run_weekly_refresh.py   # then weekly: brings every record up to date, keeps every version
-../.venv/bin/python3 schedule_weekly.py        # optional: run 6_ every Monday at 15:00
+../.venv/bin/python3 schedule_weekly.py        # optional: run 6_ every Monday at 19:00
 ```
 
 To start the weekly run when another job finishes instead, have that job write (or replace) a file when it succeeds and pass it with `--after`:
@@ -72,7 +72,7 @@ To start the weekly run when another job finishes instead, have that job write (
 ../.venv/bin/python3 schedule_weekly.py --after ~/other-job/logs/last_success.json
 ```
 
-launchd then starts 6_ whenever that file changes, and Monday 15:00 stays as the fallback for a week the other job fails or doesn't run. The job runs with `--once-a-week`: it does nothing if a run has already finished (SUCCESS or FAILED) since the last Saturday, so it runs once per RePORTER week whichever comes first, and a failed run isn't restarted from scratch (resume it by hand with the same `--run-id`; see the top of `src/6_run_weekly_refresh.py`). A run that was interrupted (the Mac restarted or shut down, so its log has no SUCCESS/FAILED line) is resumed by the next start, usually the 15:00 fallback: same log, same run id, from the step it was in. Every run holds `logs/weekly_refresh.lock`, so a start while one is running does nothing. Pass `--after` again on every reinstall; without it the job is back to 15:00 only.
+launchd then starts 6_ whenever that file changes, and Monday 19:00 stays as the fallback for a week the other job fails or doesn't run. The job runs with `--once-a-week`: it does nothing if a run has already finished (SUCCESS or FAILED) since the last Saturday, so it runs once per RePORTER week whichever comes first, and a failed run isn't restarted from scratch (resume it by hand with the same `--run-id`; see the top of `src/6_run_weekly_refresh.py`). A run that was interrupted (the Mac restarted or shut down, so its log has no SUCCESS/FAILED line) is resumed by the next start, usually the 19:00 fallback: same log, same run id, from the step it was in. Every run holds `logs/weekly_refresh.lock`, so a start while one is running does nothing. Pass `--after` again on every reinstall; without it the job is back to 19:00 only.
 
 Then create the two derived views (either via the `sqlite3` CLI or Python's `sqlite3` module):
 
@@ -83,11 +83,17 @@ sqlite3 data/nih_harvester.db < ddl/nih_indicators_view.sql
 
 ### Waking the Mac for the run
 
-macOS keeps only one *repeating* wake per machine (`pmset repeat`), and on the machine this was built on it is already used by another weekly job. So the Monday 15:00 run is covered by one-off wakes instead, a year at a time. Run this once in Terminal (it asks for your password once):
+macOS keeps only one *repeating* wake per machine (`pmset repeat`), and on the machine this was built on it is already used by another weekly job. So the Monday 19:00 run is covered by one-off wakes instead, a year at a time. Run this once in Terminal (it asks for your password once):
 
 ```bash
-for i in $(seq 0 51); do sudo pmset schedule wake "$(date -v+mon -v+${i}w '+%m/%d/%y') 14:55:00"; done
+for i in $(seq 0 51); do sudo pmset schedule wake "$(date -v+mon -v+${i}w '+%m/%d/%y') 18:55:00"; done
 pmset -g sched    # lists them
+```
+
+Until 2026-12-13 the fallback was 15:00 with wakes at 14:55. To clear any of those still scheduled:
+
+```bash
+for i in $(seq 0 51); do sudo pmset schedule cancel wake "$(date -v+mon -v+${i}w '+%m/%d/%y') 14:55:00" 2>/dev/null; done
 ```
 
 The job holds a `caffeinate` assertion while it runs, so the Mac stays awake for the whole run (6 h 17 min on 2026-10-26). Each run's log warns when fewer than 4 of these wakes are left. A Mac that is shut down, or restarted and not logged in, skips the run: the job is a LaunchAgent and runs only in a logged-in session.

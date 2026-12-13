@@ -29,10 +29,10 @@ If 4_ fails partway, rerun the same pull with
     ../.venv/bin/python3 4_weekly_refresh_pull.py --run-id <run_id>
 (it resumes from the last finished year), then 5_ with that --run-id, then 7_.
 
-Scheduled by schedule_weekly.py (Mondays 15:00; NIH updates RePORTER on
+Scheduled by schedule_weekly.py (Mondays 19:00; NIH updates RePORTER on
 Saturdays), optionally also started by another job's file (--after). With
 --once-a-week it does nothing if a run has already finished (SUCCESS or
-FAILED) since the last Saturday, so the trigger and the 15:00 fallback don't
+FAILED) since the last Saturday, so the trigger and the 19:00 fallback don't
 both run it, and a failed run isn't restarted from scratch.
 
 An interrupted run is different: its log has no SUCCESS/FAILED line and no
@@ -89,7 +89,7 @@ def keep_awake():
 
 
 def remaining_wakes():
-    """macOS: how many one-off 'Monday 14:55' wakes are still scheduled
+    """macOS: how many one-off 'Monday 18:55' wakes are still scheduled
     (README: "Waking the Mac for the run"). None elsewhere or on error."""
     if sys.platform != "darwin":
         return None
@@ -97,7 +97,7 @@ def remaining_wakes():
         out = subprocess.run(["/usr/bin/pmset", "-g", "sched"], capture_output=True, text=True).stdout
     except OSError:
         return None
-    return sum(1 for line in out.splitlines() if "wake at" in line and "14:55:00" in line)
+    return sum(1 for line in out.splitlines() if "wake at" in line and "18:55:00" in line)
 
 
 def hold_lock():
@@ -267,7 +267,7 @@ def main():
 
         wakes = remaining_wakes()
         if wakes is not None and wakes < 4:
-            say(f"!! WARNING: only {wakes} scheduled Monday 14:55 wake(s) left -- "
+            say(f"!! WARNING: only {wakes} scheduled Monday 18:55 wake(s) left -- "
                 f"schedule more (README: \"Waking the Mac for the run\"). Run status unchanged.")
 
         status = "SUCCESS" if ok else "FAILED"
