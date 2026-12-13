@@ -2,7 +2,9 @@
 nih-reporter-harvest, stage 6 -- the scheduled weekly job. Runs the re-pull
 (4_) and then the load (5_) with the same run id, so 5_ loads exactly the
 pull 4_ just made, then rebuilds the child tables (7_). Each step runs only
-if the one before it succeeded.
+if the one before it succeeded. After a SUCCESS it makes the off-machine
+copies: 3_ (Hugging Face) and 8_ (Box, if set up), each run whatever the
+other's result.
 
 Which years: most weeks 4_ re-pulls FY2020 on (RECENT_FROM) and 5_ only
 looks for removals there. A full sweep from FY1985 runs when no complete
@@ -13,9 +15,14 @@ codes, PI profiles); money changed back to FY2023, dates to FY2022, new and
 removed records to FY2024. FY1985-FY2019 are 81% of the records and most of
 the pull time, so those details now arrive up to four weeks late.
 
-Output from all three goes to logs/weekly_refresh_<date>.log, ending in SUCCESS
-or FAILED. On SUCCESS it also writes logs/last_success.json (run id and finish
-time), which another job can watch to start after this one. On macOS a `caffeinate -i` assertion is held for the whole run
+Output goes to logs/weekly_refresh_<date>.log. The data steps end in a
+"=== weekly refresh <run_id> SUCCESS|FAILED" line; after a SUCCESS the
+copies follow and end in "=== offsite copies <run_id> OK|FAILED". Only then
+is logs/last_success.json (run id and finish time) written, which another
+job can watch to start after this one: so that job never reads the database
+while 3_ is preparing it. A failed copy doesn't undo the SUCCESS: the file
+is still written, and the exit status is 2. The next week's run sends
+whatever didn't arrive. On macOS a `caffeinate -i` assertion is held for the whole run
 (a full sweep took 5 h 50 min to 6 h 15 min in Oct-Nov 2026) so the Mac can't idle-sleep partway through.
 
 If 4_ fails partway, rerun the same pull with
@@ -31,12 +38,14 @@ both run it, and a failed run isn't restarted from scratch.
 An interrupted run is different: its log has no SUCCESS/FAILED line and no
 process holds logs/weekly_refresh.lock (a restart or shutdown killed it).
 --once-a-week resumes that run in the same log with the same run id, from
-the step it was in; 4_ skips the years it already finished. Every run holds
+the step it was in; 4_ skips the years it already finished. A run killed
+during the copies (SUCCESS line, no "offsite copies" line) resumes with the
+copies, then writes logs/last_success.json. Every run holds
 the lock, so a second start while one is running does nothing. A resumed
 run keeps the years it started with (read back from its "started" line).
 
 Usage:
-    ../.venv/bin/python3 6_run_weekly_refresh.py [--max-removals N] [--once-a-week] [--full]
+    ../.venv/bin/python3 6_run_weekly_refresh.py [--max-removals N] [--once-a-week] [--full] [--no-offsite]
 """
 
 import argparse
@@ -63,6 +72,8 @@ FULL_SWEEP_DAYS = 28
 # "--- <script> (<time>) ---", as written by main(). A "started" line names
 # its first year: "(FY2020 on)".
 RUN_LINE = re.compile(r"^=== weekly refresh (\S+) (started|resumed|SUCCESS|FAILED) ")
+OFFSITE_LINE = re.compile(r"^=== offsite copies (\S+) (OK|FAILED|skipped) ")
+OFFSITE_STEPS = ["3_upload_to_huggingface.py", "8_copy_to_box.py"]
 START_YEAR = re.compile(r"\(FY(\d{4}) on")
 STEP_LINE = re.compile(r"^--- (\S+\.py) \(")
 
@@ -139,6 +150,19 @@ def interrupted(log_path):
     return None
 
 
+def offsite_pending(log_path):
+    """The run id if the log's last run ended SUCCESS but its copies never
+    finished (killed partway), else None. Only meaningful while holding the lock."""
+    run_id = state = None
+    copied = set()
+    for line in log_path.read_text(errors="replace").splitlines():
+        if m := RUN_LINE.match(line):
+            run_id, state = m.groups()
+        elif m := OFFSITE_LINE.match(line):
+            copied.add(m.group(1))
+    return run_id if state == "SUCCESS" and run_id not in copied else None
+
+
 def full_sweep_due(run_id):
     """True unless a complete pull from FY1985 ran in the FULL_SWEEP_DAYS
     before this run (by run id date, from the pull manifests)."""
@@ -171,6 +195,8 @@ def main():
                              "resume one that was interrupted")
     parser.add_argument("--full", action="store_true",
                         help=f"re-pull every year from FY{FIRST_FISCAL_YEAR}, even if a full sweep isn't due")
+    parser.add_argument("--no-offsite", action="store_true",
+                        help="skip the Hugging Face and Box copies after a SUCCESS")
     args = parser.parse_args()
 
     # Before anything is written: a skipped start must not leave a weekly log
@@ -185,6 +211,15 @@ def main():
     if args.once_a_week and (earlier := started_this_week()):
         resume = interrupted(earlier)
         if resume is None:
+            if (pending := offsite_pending(earlier)) and not args.no_offsite:
+                keep_awake()
+                with earlier.open("a") as log:
+                    say = make_say(log)
+                    say(f"\n=== offsite copies {pending} resumed "
+                        f"{datetime.now().astimezone().isoformat(timespec='seconds')} (interrupted) ===")
+                    copies_ok = offsite(pending, log, say)
+                write_success(pending)
+                sys.exit(0 if copies_ok else 2)
             print(f"{now}: already run this week ({earlier.name}); nothing to do.")
             return
 
@@ -213,11 +248,9 @@ def main():
         steps = steps[[s for s, _ in steps].index(from_step):]
 
     ok = True
+    copies_ok = True
     with log_path.open("a") as log:
-        def say(msg):
-            print(msg, flush=True)
-            log.write(msg + "\n")
-            log.flush()
+        say = make_say(log)
 
         if resume:
             say(f"\n=== weekly refresh {run_id} resumed {started.isoformat(timespec='seconds')} "
@@ -227,17 +260,8 @@ def main():
             say(f"=== weekly refresh {run_id} started {started.isoformat(timespec='seconds')} "
                 f"(FY{start_year} on, {scope}) ===")
         for script, extra in steps:
-            say(f"\n--- {script} ({datetime.now().astimezone().isoformat(timespec='seconds')}) ---")
-            proc = subprocess.Popen(
-                [sys.executable, "-u", str(BASE / script), *extra], cwd=BASE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            )
-            for line in proc.stdout:
-                print(line, end="", flush=True)
-                log.write(line)
-                log.flush()
-            if proc.wait() != 0:
-                say(f"!! {script} failed (exit {proc.returncode}) -- stopping.")
+            if run_step(script, extra, log, say) != 0:
+                say(f"!! {script} failed -- stopping.")
                 ok = False
                 break
 
@@ -250,11 +274,51 @@ def main():
         say(f"\n=== weekly refresh {run_id} {status} "
             f"{datetime.now().astimezone().isoformat(timespec='seconds')} ===")
 
-    # After the SUCCESS line, so a job started by this file finds the log finished.
+        if ok:
+            if args.no_offsite:
+                say(f"=== offsite copies {run_id} skipped "
+                    f"{datetime.now().astimezone().isoformat(timespec='seconds')} (--no-offsite) ===")
+            else:
+                copies_ok = offsite(run_id, log, say)
+
+    # After the SUCCESS line and the copies, so a job started by this file
+    # finds the log finished and the database no longer being prepared.
     if ok:
         write_success(run_id)
 
-    sys.exit(0 if ok else 1)
+    sys.exit(1 if not ok else 0 if copies_ok else 2)
+
+
+def make_say(log):
+    def say(msg):
+        print(msg, flush=True)
+        log.write(msg + "\n")
+        log.flush()
+    return say
+
+
+def run_step(script, extra, log, say):
+    """Run one script, streaming its output to the console and the log; its exit status."""
+    say(f"\n--- {script} ({datetime.now().astimezone().isoformat(timespec='seconds')}) ---")
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(BASE / script), *extra], cwd=BASE,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+        log.write(line)
+        log.flush()
+    return proc.wait()
+
+
+def offsite(run_id, log, say):
+    """3_ then 8_, each whatever the other's result; True if both succeeded."""
+    failed = [script for script in OFFSITE_STEPS if run_step(script, [], log, say) != 0]
+    for script in failed:
+        say(f"!! {script} failed")
+    say(f"\n=== offsite copies {run_id} {'FAILED' if failed else 'OK'} "
+        f"{datetime.now().astimezone().isoformat(timespec='seconds')} ===")
+    return not failed
 
 
 if __name__ == "__main__":
