@@ -1,13 +1,13 @@
 """
-Installs the weekly refresh (6_run_weekly_refresh.py, Mondays 15:00 local
+Installs the weekly refresh (6_run_weekly_refresh.py, Mondays 19:00 local
 time) for the user running it.
 
     --after FILE   (macOS) also start the job whenever FILE changes, e.g. a
-                   file another job writes when it succeeds. Mondays 15:00
+                   file another job writes when it succeeds. Mondays 19:00
                    stays as the fallback, and the job runs with --once-a-week,
                    so it runs once per RePORTER week whichever comes first.
                    Pass it again on every reinstall; without it the job is
-                   15:00 only.
+                   19:00 only.
 
     macOS   a launchd LaunchAgent from launchd/weekly-refresh.plist.template.
             No pmset wake: macOS keeps one repeating wake per machine, and
@@ -38,7 +38,7 @@ RUNNER = REPO / "src" / "6_run_weekly_refresh.py"
 ONCE_A_WEEK = "        <string>--once-a-week</string>\n"
 WATCH_PATHS = """
     <!-- Also start when this file changes (another job's success). The
-         15:00 run above is the fallback; --once-a-week keeps it to one run
+         19:00 run above is the fallback; --once-a-week keeps it to one run
          per week. -->
     <key>WatchPaths</key>
     <array>
@@ -77,9 +77,9 @@ def mac(args):
     result = run("launchctl", "bootstrap", domain, str(target))
     if result.returncode != 0:
         raise SystemExit(f"launchctl bootstrap failed: {result.stderr.strip()}")
-    print(f"Installed {LABEL}: Mondays 15:00, running {RUNNER}")
+    print(f"Installed {LABEL}: Mondays 19:00, running {RUNNER}")
     if after:
-        print(f"  and whenever {after} changes (once a week; 15:00 is the fallback)")
+        print(f"  and whenever {after} changes (once a week; 19:00 is the fallback)")
 
 
 def main():
@@ -88,14 +88,14 @@ def main():
     group.add_argument("--print", action="store_true")
     group.add_argument("--remove", action="store_true")
     parser.add_argument("--after", type=Path, metavar="FILE",
-                        help="macOS: also start when FILE changes; 15:00 stays as the fallback")
+                        help="macOS: also start when FILE changes; 19:00 stays as the fallback")
     args = parser.parse_args()
 
     if sys.platform == "darwin":
         mac(args)
     else:
         print("Add this line with `crontab -e`:")
-        print(f"0 15 * * 1 {REPO}/.venv/bin/python3 {RUNNER}")
+        print(f"0 19 * * 1 {REPO}/.venv/bin/python3 {RUNNER}")
 
 
 if __name__ == "__main__":
