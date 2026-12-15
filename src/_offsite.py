@@ -20,7 +20,18 @@ Checks: a Hugging Face file is checked against the server's own hash (the
 LFS sha256 for large files, the git blob sha1 for small ones), not against
 what was sent. A Box file is checked by reading it back through Box Drive,
 which reads its local cache: that proves the copy is intact, not that Box
-Drive has finished uploading it.
+Drive has finished uploading it. Each Box file that passes that read-back
+goes into a hash list, data/state/box_verified.json ({path in Box: sha256,
+size}).
+
+Box Drive later evicts files to online-only (macOS marks them "dataless").
+Reading one means downloading it, and Box Drive refuses that to a launchd
+job ("[Errno 11] Resource deadlock avoided"). So an online-only Box file is
+not read: it matches when its size equals the local file's and the hash
+list has it with the local file's sha256. Online-only with no entry in the
+list is "not checked" (8_copy_to_box.py --verify-online, run by hand from
+Terminal, downloads and checks them). A different size is "different"
+either way.
 
 Local sha256s are cached in data/state/offsite_hashes.json by (size, mtime),
 so the 20 GB of raw files aren't re-read every week.
@@ -29,6 +40,8 @@ so the 20 GB of raw files aren't re-read every week.
 import hashlib
 import json
 import os
+import stat
+from datetime import datetime, timezone
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -39,6 +52,7 @@ RAW_DIR = DATA_DIR / "raw"
 WEEKLY_DIR = DATA_DIR / "weekly"
 DB_PATH = DATA_DIR / "nih_harvester.db"
 HASH_CACHE = DATA_DIR / "state" / "offsite_hashes.json"
+BOX_VERIFIED = DATA_DIR / "state" / "box_verified.json"
 PULL_HINTS = DATA_DIR / "state" / "pull_hints.json"
 
 REPO_ID = "retrogradespace/nih-reporter-harvest"
@@ -119,6 +133,61 @@ class HashCache:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n")
         os.replace(tmp, self.path)
+
+
+# macOS st_flags bit for a File Provider file whose content is online only.
+SF_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
+
+
+def is_online_only(st):
+    return bool(getattr(st, "st_flags", 0) & SF_DATALESS)
+
+
+class BoxHashList:
+    """sha256 and size of each Box file this machine has read back and verified,
+    keyed by its path in the copy (raw/..., weekly/...)."""
+
+    def __init__(self, path=BOX_VERIFIED):
+        self.path = path
+        self.data = json.loads(path.read_text()) if path.exists() else {}
+
+    def note(self, rel, sha256, size):
+        self.data[rel] = {"sha256": sha256, "size": size,
+                          "verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n")
+        os.replace(tmp, self.path)
+
+
+def box_check(dest, rel, local, want, hashes, read_online=False):
+    """Compares the Box copy dest with the local file (sha256 want). Returns:
+      "missing"    not in Box
+      "match"      read back and sha256 matches, or online-only with the same
+                   size and a hash-list entry with the same sha256
+      "listed"     same as match, but from the hash list (not read this time)
+      "different"  size or sha256 differs
+      "unchecked"  online-only, same size, no matching hash-list entry
+    A read that matches is added to the hash list. read_online=True reads
+    online-only files too (downloads them; fails under launchd)."""
+    try:
+        st = dest.stat()
+    except FileNotFoundError:
+        return "missing"
+    size = Path(local).stat().st_size
+    if st.st_size != size:
+        return "different"
+    if is_online_only(st) and not read_online:
+        hit = hashes.data.get(rel)
+        if hit and hit["sha256"] == want and hit["size"] == size:
+            return "listed"
+        return "unchecked"
+    if sha256_file(dest) != want:
+        return "different"
+    hashes.note(rel, want, size)
+    return "match"
 
 
 def hf_api():
