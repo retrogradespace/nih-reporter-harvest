@@ -2,7 +2,7 @@
 
 This repository provides a validated way to pull national level data out of NIH RePORTER. This pulls a full project record (FY1985-present) into a local SQLite database, with a schema-on-read design that stores each record's full raw JSON verbatim rather than flattening it into a fixed set of columns at load time. Then provides two derived views that flatten it back out for querying, and a worked example of building an analytical indicator (multi-year-funding classification) on top of it.
 
-This pipeline was validated on a single institution's own NIH-funded portfolio, then got generalized for use as a tutorial because this API took a while: no institution scoping, and a pagination strategy that actually works at nationwide scale (NIH's own API caps pagination at 10,000 records per query nationwide fiscal-year volumes run 50,000-94,000).
+This pipeline was validated on a single institution's own NIH-funded portfolio, then got generalized for use as a tutorial because this API took a while: no institution scoping, and a pagination strategy that actually works at nationwide scale (NIH's own API caps pagination at 10,000 records per query; nationwide, a complete fiscal year runs 42,814 to 99,146 records).
 
 ## Why schema-on-read
 
@@ -12,7 +12,7 @@ This project avoids both failure modes: it never restricts which fields the API 
 
 ## The actual hard problem: pagination at scale
 
-NIH RePORTER's `/v2/projects/search` endpoint caps `offset + limit` at 10,000 so you can never page past the first 10,000 matches of a given query, no matter how many more exist. That's a non-issue for a single institution (a few hundred records/year). It's a real problem nationwide: fiscal-year totals run 50,000-94,000, and even the single largest NIH institute (NCI) in a peak year is 12,590 on its own over the cap by itself.
+NIH RePORTER's `/v2/projects/search` endpoint caps `offset + limit` at 10,000 so you can never page past the first 10,000 matches of a given query, no matter how many more exist. That's a non-issue for a single institution (a few hundred records/year). It's a real problem nationwide: complete fiscal years run 42,814 (FY1986) to 99,146 (FY2009) records as of the 2026-12-14 pull, and even the single largest NIH institute (NCI) in a peak year is 12,590 on its own over the cap by itself.
 
 So this pull uses two techniques, escalated only as needed:
 
