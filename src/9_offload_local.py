@@ -14,7 +14,9 @@ decide when a full sweep is due), the .done markers, data/state/.
 A file is deleted only when all of these hold, checked just before deleting:
   * the Hugging Face copy matches (the Hub's own sha256 or git blob id);
   * the Box copy (BOX_BACKUP_DIR in ~/.config/nih_harvester/backup.env)
-    exists and its sha256 matches;
+    exists and its sha256 matches: read back, or, for a file Box Drive has
+    made online-only, the same size and an entry with that sha256 in the hash
+    list 8_copy_to_box.py keeps (data/state/box_verified.json);
   * data/state/pull_hints.json exists;
   * no weekly refresh is running (logs/weekly_refresh.lock is free, and held
     while deleting so one can't start).
@@ -38,8 +40,8 @@ import fcntl
 import sys
 from datetime import datetime
 
-from _offsite import (KEEP_LOCAL_DELTAS, LOG_DIR, PULL_HINTS, RAW_DIR, WEEKLY_DIR, HashCache,
-                      box_dir, hf_api, hf_matches, hf_remote_files, sha256_file)
+from _offsite import (KEEP_LOCAL_DELTAS, LOG_DIR, PULL_HINTS, RAW_DIR, WEEKLY_DIR, BoxHashList,
+                      HashCache, box_check, box_dir, hf_api, hf_matches, hf_remote_files)
 
 
 def candidates():
@@ -78,6 +80,10 @@ def main():
 
     say(f"started {datetime.now():%Y-%m-%d %H:%M:%S}" + ("" if args.delete else " (list only)"))
     cache = HashCache()
+    hashes = BoxHashList()
+    box_reasons = {"missing": "not in Box", "different": "Box copy different",
+                   "unchecked": "Box copy online-only and not in the hash list "
+                                "(run 8_copy_to_box.py --verify-online)"}
     try:
         remote = hf_remote_files(hf_api())
         ok, kept = [], []
@@ -85,14 +91,16 @@ def main():
             reasons = []
             if not hf_matches(remote, rel, local, cache):
                 reasons.append("Hugging Face copy missing or different")
-            box_copy = box / rel
-            if not box_copy.exists():
-                reasons.append("not in Box")
-            elif sha256_file(box_copy) != cache.sha256(local):
-                reasons.append("Box copy different")
+            try:
+                status = box_check(box / rel, rel, local, cache.sha256(local), hashes)
+                if status in box_reasons:
+                    reasons.append(box_reasons[status])
+            except OSError as e:
+                reasons.append(f"Box copy unreadable: {e}")
             (kept if reasons else ok).append((local, rel, reasons))
     finally:
         cache.save()
+        hashes.save()
 
     gb = sum(local.stat().st_size for local, _, _ in ok) / 1e9
     say(f"\n{len(ok)} file(s), {gb:.2f} GB, are on Hugging Face and in Box:")
