@@ -104,6 +104,13 @@ def main():
         if sha256_of(path) != info["data_file_sha256"]:
             raise SystemExit(f"{path.name}: sha256 doesn't match the manifest -- refusing to load.")
 
+    # sqlite3.connect would create an empty database, and this run would load
+    # as all NEW: the removal guard can't catch that, and 3_ would then upload
+    # the result. The database is built once by 2_load_to_sqlite.py.
+    if not args.db.exists():
+        packed = args.db.with_name(args.db.name + ".zst")
+        raise SystemExit(f"{args.db} not found" + (f" ({packed.name} is there: run 10_pack_db.py --unpack)"
+                                                     if packed.exists() else "") + " -- refusing to start an empty one.")
     conn = db.connect(args.db)
     db.create_schema(conn)
     last = conn.execute(f"SELECT max(run_id) FROM {db.RUNS_TABLE}").fetchone()[0]
