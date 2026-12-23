@@ -25,6 +25,11 @@ is still written, and the exit status is 2. The next week's run sends
 whatever didn't arrive. On macOS a `caffeinate -i` assertion is held for the whole run
 (a full sweep took 5 h 50 min to 6 h 15 min in Oct-Nov 2026) so the Mac can't idle-sleep partway through.
 
+If 10_pack_db.py left the database compressed, it's restored (sha256
+checked) before the first step, and before the copies of a run resumed at
+them. With no database at all the run is FAILED before 4_: 5_ must never
+start from an empty one.
+
 If 4_ fails partway, rerun the same pull with
     ../.venv/bin/python3 4_weekly_refresh_pull.py --run-id <run_id>
 (it resumes from the last finished year), then 5_ with that --run-id, then 7_.
@@ -57,6 +62,8 @@ import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+import _db_pack
 
 BASE = Path(__file__).resolve().parent
 LOG_DIR = BASE.parent / "logs"
@@ -259,6 +266,9 @@ def main():
             scope = "full sweep" if start_year == FIRST_FISCAL_YEAR else "recent years"
             say(f"=== weekly refresh {run_id} started {started.isoformat(timespec='seconds')} "
                 f"(FY{start_year} on, {scope}) ===")
+        if not ensure_db(say):
+            steps = []
+            ok = False
         for script, extra in steps:
             if run_step(script, extra, log, say) != 0:
                 say(f"!! {script} failed -- stopping.")
@@ -311,8 +321,26 @@ def run_step(script, extra, log, say):
     return proc.wait()
 
 
+def ensure_db(say):
+    """Restore data/nih_harvester.db if 10_pack_db.py left it compressed (we
+    hold the lock, so nothing else is packing it). False, after saying why,
+    if there is no database at all: 5_ must never start from an empty one."""
+    try:
+        if _db_pack.state() != "unpacked":
+            say(f"\n--- unpack database ({datetime.now().astimezone().isoformat(timespec='seconds')}) ---")
+        _db_pack.unpack(say=say)
+        return True
+    except _db_pack.PackError as e:
+        say(f"!! database not available: {e} -- stopping.")
+        return False
+
+
 def offsite(run_id, log, say):
     """3_ then 8_, each whatever the other's result; True if both succeeded."""
+    if not ensure_db(say):  # a run resumed at its copies, after the database was packed
+        say(f"\n=== offsite copies {run_id} FAILED "
+            f"{datetime.now().astimezone().isoformat(timespec='seconds')} ===")
+        return False
     failed = [script for script in OFFSITE_STEPS if run_step(script, [], log, say) != 0]
     for script in failed:
         say(f"!! {script} failed")

@@ -16,3 +16,9 @@ rm -rf "$PROJECT_DIR/.venv"
 ln -s "$EXTERNAL_VENV" "$PROJECT_DIR/.venv"
 
 echo "Venv rebuilt at $EXTERNAL_VENV (symlinked as $PROJECT_DIR/.venv)"
+
+# zstd (not a Python package): src/10_pack_db.py compresses the database with it,
+# and the weekly job (6_) needs it to restore a compressed database.
+if ! command -v zstd >/dev/null 2>&1; then
+  echo "!! zstd not found. Install it (macOS: brew install zstd) before compressing the database."
+fi

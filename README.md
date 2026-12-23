@@ -49,6 +49,7 @@ Four for four is enough to call this a general rule for this API, not a per-fiel
 | 7     | `src/7_build_child_tables.py` | Rebuilds the five child tables (`ddl/nih_child_tables.sql`) from the current records in one transaction, then runs `ddl/nih_spending_categories_check.sql` and logs any rows it returns as a WARNING. 35 to 50 minutes at ~3M records (37 to 49 min in Nov 2026); about 5 GB of tables. |
 | 8     | `src/8_copy_to_box.py` | Optional, run by 6_ after 3_: copies `data/raw/` and `data/weekly/` to a Box Drive folder (`BOX_BACKUP_DIR` in `~/.config/nih_harvester/backup.env`), each file checked by sha256 before it's renamed from `.partial`. Not the database. Never deletes in Box. See "Off-machine copies". |
 | 9     | `src/9_offload_local.py` | By hand: deletes `data/raw/fy*.jsonl` and all but the newest 4 weekly change files once each is on Hugging Face and in Box with matching hashes. Lists only, unless `--delete`. |
+| 10    | `src/10_pack_db.py` | Compresses `data/nih_harvester.db` with zstd between weekly runs (55.3 GB to 9.1 GB in Dec 2026; about 4 min, then 3.5 min to check): checkpoints it, writes `nih_harvester.db.zst`, checks that it decompresses to the same sha256, and only then deletes the database. `--unpack` restores it (sha256 checked); `--status`. 6_ restores the database itself at the start of a run, so only packing needs a caller: whatever reads the database last after a run. Refuses while the weekly job holds its lock. Needs `zstd` (`brew install zstd`). |
 
 **Why most weeks skip FY1985-FY2019.** In the four weekly runs to 2026-11-16, NIH changed records in every fiscal year back to FY1985, but before FY2020 only organization details (UEIs, zip codes) and PI details (profiles, contact PI name). Money fields changed back to FY2023, dates back to FY2022, and every new or removed record was FY2024 or later. FY1985-FY2019 are 81% of the records (2,419,476 of 2,984,114) and most of the pull time, so those organization and PI changes now arrive up to four weeks late, at the next full sweep. Two side effects: a record NIH moves from FY2020+ to an earlier year shows as REMOVED, then NEW at the next full sweep; and anything reading old years from this database (e.g. a cross-check against another pipeline's current org data) can be up to four weeks behind for those fields. If a money, date, new or removed change ever turns up before FY2020 in a full sweep's change log, move `RECENT_FROM` in `src/6_run_weekly_refresh.py` back.
 
@@ -157,7 +158,7 @@ The pipeline writes `nih_harvester.db` in WAL journal mode, but `src/3_upload_to
 
 ### Off-machine copies
 
-After each successful weekly refresh, 6_ runs `3_upload_to_huggingface.py` (everything, including the database) and `8_copy_to_box.py` (`raw/` and `weekly/` only; optional). Once both copies of a file check out, `9_offload_local.py` can delete the local one: the raw harvest files (~20 GB) and all but the newest 4 weekly change files. The database, the manifests and `data/state/` always stay.
+After each successful weekly refresh, 6_ runs `3_upload_to_huggingface.py` (everything, including the database) and `8_copy_to_box.py` (`raw/` and `weekly/` only; optional). Once both copies of a file check out, `9_offload_local.py` can delete the local one: the raw harvest files (~20 GB) and all but the newest 4 weekly change files. The database, the manifests and `data/state/` always stay. The database can be kept compressed between runs with `10_pack_db.py` (it stays on disk as `nih_harvester.db.zst`); 6_ restores it before the next load, and 5_ refuses to run without it rather than starting an empty database, which would otherwise load as all NEW and be uploaded over the published copy.
 
 Box setup, once: create the folder in Box Drive, then
 
@@ -173,7 +174,7 @@ NIH RePORTER data is a U.S. government work and in the public domain. See [NIH R
 
 ## Requirements
 
-Python 3.9+, `requests`, `huggingface_hub` for `src/3_upload_to_huggingface.py`, and `PyYAML` for `tools/make_data_model.py` (see `requirements.txt`). SQLite support is via Python's standard library  no separate database install needed.
+Python 3.9+, `requests`, `huggingface_hub` for `src/3_upload_to_huggingface.py`, and `PyYAML` for `tools/make_data_model.py` (see `requirements.txt`). SQLite support is via Python's standard library  no separate database install needed. The `zstd` command (macOS: `brew install zstd`) for `src/10_pack_db.py`; once the database has been compressed, the weekly job needs it to restore it, and fails (loading nothing) without it.
 
 ## Future Releases
 
